@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+!.env.staging.example
+venv/
+__pycache__/
+*.pyc
+private_uploads/
+private_uploads_staging/
+.git/
+.gitignore

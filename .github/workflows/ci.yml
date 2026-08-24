@@ -1,0 +1,78 @@
+name: HCheck CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: hcheck_integration_test
+          POSTGRES_USER: hcheck_app
+          POSTGRES_PASSWORD: ci-only-not-a-production-secret
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hcheck_app -d hcheck_integration_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      APP_ENV: development
+      DATABASE_URL: postgresql://hcheck_app:ci-only-not-a-production-secret@127.0.0.1:5432/hcheck_integration_test
+      COOKIE_SECURE: "false"
+      FRONTEND_URL: http://localhost:5173
+      LINE_REDIRECT_URI: http://localhost:8000/api/v1/auth/line/callback
+      ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+      EVIDENCE_STORAGE_DIR: /tmp/hcheck-ci-evidence
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: python -m pip install -r backend/requirements.txt
+
+      - name: Apply SQL migrations
+        working-directory: backend
+        run: alembic upgrade head
+
+      - name: Show migration revision
+        working-directory: backend
+        run: alembic current
+
+      - name: Run backend unit and PostgreSQL integration tests
+        working-directory: backend
+        run: python -m unittest discover -v tests
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build

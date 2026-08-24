@@ -1,0 +1,31 @@
+services:
+  postgres:
+    volumes:
+      - ${TRUENAS_ROOT:?Set TRUENAS_ROOT}/postgres:/var/lib/postgresql/data
+
+  backend:
+    volumes:
+      - ${TRUENAS_ROOT:?Set TRUENAS_ROOT}/evidence:/var/lib/hcheck/evidence
+
+  web:
+    volumes:
+      - ${TRUENAS_ROOT:?Set TRUENAS_ROOT}/tls:/etc/nginx/tls:ro
+
+  backup:
+    volumes:
+      - ${TRUENAS_ROOT:?Set TRUENAS_ROOT}/evidence:/evidence:ro
+      - ${TRUENAS_ROOT:?Set TRUENAS_ROOT}/backup:/backup
+
+secrets:
+  postgres_password:
+    file: ${TRUENAS_ROOT:?Set TRUENAS_ROOT}/secrets/postgres_password.txt
+  database_url:
+    file: ${TRUENAS_ROOT:?Set TRUENAS_ROOT}/secrets/database_url.txt
+  line_channel_id:
+    file: ${TRUENAS_ROOT:?Set TRUENAS_ROOT}/secrets/line_channel_id.txt
+  line_channel_secret:
+    file: ${TRUENAS_ROOT:?Set TRUENAS_ROOT}/secrets/line_channel_secret.txt
+  evidence_key:
+    file: ${TRUENAS_ROOT:?Set TRUENAS_ROOT}/secrets/evidence_key.txt
+  restic_password:
+    file: ${TRUENAS_ROOT:?Set TRUENAS_ROOT}/secrets/restic_password.txt
