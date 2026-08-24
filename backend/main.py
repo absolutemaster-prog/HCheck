@@ -8,7 +8,7 @@ from database import engine, SessionLocal
 from security import constant_time_equal, resolve_session
 from routers import campaigns, employee, survey, upload, auth, admin, audit_viewer
 
-REQUIRED_DB_REVISION = "0004_auditor_role"
+REQUIRED_DB_REVISION = "0005_password_login"
 
 app = FastAPI(
     title="HCheck API",
@@ -27,7 +27,8 @@ if settings.is_production:
     required_tables = {"auth_sessions", "oauth_login_states", "account_bindings", "alembic_version"}
     missing_tables = required_tables.difference(inspector.get_table_names())
     personnel_columns = {column["name"] for column in inspector.get_columns("personnel")} if "personnel" in inspector.get_table_names() else set()
-    if missing_tables or "role" not in personnel_columns:
+    required_personnel_columns = {"role", "password_hash", "password_must_change", "password_failed_attempts", "password_locked_until", "password_changed_at"}
+    if missing_tables or not required_personnel_columns.issubset(personnel_columns):
         raise RuntimeError("Database migrations are required before production startup")
 
     with engine.connect() as connection:
@@ -58,7 +59,8 @@ async def security_middleware(request: Request, call_next):
             return JSONResponse(status_code=403, content={"detail": "Missing request integrity header"})
 
         raw_session = request.cookies.get(settings.session_cookie_name, "")
-        if raw_session and request.url.path != "/api/v1/auth/bind":
+        csrf_exempt_paths = {"/api/v1/auth/bind", "/api/v1/auth/password/login"}
+        if raw_session and request.url.path not in csrf_exempt_paths:
             db = SessionLocal()
             try:
                 session = resolve_session(request, db)

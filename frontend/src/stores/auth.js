@@ -22,6 +22,7 @@ function acceptSession(data) {
     employee_id: data.employee_id,
     full_name: data.full_name,
     role: data.role,
+    password_must_change: Boolean(data.password_must_change),
   }
   state.loaded = true
   setCsrfToken(data.csrf_token)

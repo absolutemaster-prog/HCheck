@@ -20,6 +20,11 @@ class Personnel(Base):
     id_card_last4 = Column(String(4), nullable=False)
     line_user_id = Column(String(64), unique=True)
     role = Column(String(20), nullable=False, default="employee", server_default="employee")
+    password_hash = Column(String(255))
+    password_must_change = Column(Boolean, nullable=False, default=False, server_default="false")
+    password_failed_attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    password_locked_until = Column(DateTime)
+    password_changed_at = Column(DateTime)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -27,6 +32,10 @@ class Personnel(Base):
     immunities = relationship("ImmunityRecord", back_populates="personnel")
     surveys = relationship("VaccineSurveyResponse", back_populates="personnel")
     auth_sessions = relationship("AuthSession", back_populates="personnel", cascade="all, delete-orphan")
+
+    @property
+    def password_enabled(self) -> bool:
+        return bool(self.password_hash)
 
     __table_args__ = (
         CheckConstraint("CHAR_LENGTH(id_card_last4) = 4", name="ck_id_card_last4_length"),

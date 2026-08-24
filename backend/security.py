@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import secrets
@@ -28,6 +29,35 @@ def constant_time_equal(left: str, right: str) -> bool:
     return hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
 
 
+_PASSWORD_ITERATIONS = 600_000
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _PASSWORD_ITERATIONS)
+    return "pbkdf2_sha256${}${}${}".format(
+        _PASSWORD_ITERATIONS,
+        base64.urlsafe_b64encode(salt).decode("ascii"),
+        base64.urlsafe_b64encode(digest).decode("ascii"),
+    )
+
+
+def verify_password(password: str, encoded: str | None) -> bool:
+    if not encoded:
+        return False
+    try:
+        algorithm, iterations_raw, salt_raw, digest_raw = encoded.split("$", 3)
+        if algorithm != "pbkdf2_sha256":
+            return False
+        iterations = int(iterations_raw)
+        salt = base64.urlsafe_b64decode(salt_raw.encode("ascii"))
+        expected = base64.urlsafe_b64decode(digest_raw.encode("ascii"))
+    except (ValueError, TypeError):
+        return False
+    actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+    return hmac.compare_digest(actual, expected)
+
+
 def create_session(db: Session, personnel: Personnel) -> tuple[AuthSession, str]:
     now = utcnow()
     raw_token = random_token(48)
@@ -35,6 +65,9 @@ def create_session(db: Session, personnel: Personnel) -> tuple[AuthSession, str]
 
     # Sensitive application: one active browser session per account. A fresh
     # login revokes older sessions and limits the usefulness of a stolen cookie.
+    # Lock the account row so concurrent logins cannot both observe zero active
+    # sessions and create two valid sessions.
+    db.query(Personnel).filter(Personnel.id == personnel.id).with_for_update().one()
     revoked_count = db.query(AuthSession).filter(
         AuthSession.personnel_id == personnel.id,
         AuthSession.revoked_at.is_(None),
@@ -126,19 +159,28 @@ def get_current_user(
     return user
 
 
-def require_member(user: Personnel = Depends(get_current_user)) -> Personnel:
+def require_password_ready(user: Personnel = Depends(get_current_user)) -> Personnel:
+    if user.password_must_change:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="PASSWORD_CHANGE_REQUIRED",
+        )
+    return user
+
+
+def require_member(user: Personnel = Depends(require_password_ready)) -> Personnel:
     if user.role not in {"employee", "admin"}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Employee access required")
     return user
 
 
-def require_admin(user: Personnel = Depends(get_current_user)) -> Personnel:
+def require_admin(user: Personnel = Depends(require_password_ready)) -> Personnel:
     if user.role != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator access required")
     return user
 
 
-def require_auditor(user: Personnel = Depends(get_current_user)) -> Personnel:
+def require_auditor(user: Personnel = Depends(require_password_ready)) -> Personnel:
     if user.role != "auditor":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Auditor access required")
     return user

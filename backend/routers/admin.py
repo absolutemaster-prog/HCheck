@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from audit import add_audit_event, add_view_events
 from database import get_db
 from models import (
+    AuthSession,
     Personnel,
     VaccinationRecord,
     ImmunityRecord,
@@ -23,6 +24,7 @@ from schemas import (
     AdminPendingEvidence,
     AdminPersonnelPage,
     AdminPersonnelUpdate,
+    AdminTemporaryPasswordRequest,
     AdminSurveyPage,
     AdminSurveyWithEmployee,
     AdminVaccinationRecordPage,
@@ -33,7 +35,7 @@ from schemas import (
     ImmunityRecordUpdate,
     VaccinationRecordUpdate,
 )
-from security import require_admin
+from security import hash_password, require_admin, utcnow
 from routers.import_excel import (
     import_immunity_records as _import_immunity_records,
     import_personnel as _import_personnel,
@@ -83,7 +85,13 @@ def update_personnel(
     db: Session = Depends(get_db),
     admin: Personnel = Depends(require_admin),
 ):
-    item = db.query(Personnel).filter(Personnel.id == personnel_id).first()
+    item = (
+        db.query(Personnel)
+        .filter(Personnel.id == personnel_id)
+        .populate_existing()
+        .with_for_update()
+        .first()
+    )
     if not item:
         raise HTTPException(status_code=404, detail="Personnel not found")
     changes = data.model_dump(exclude_unset=True)
@@ -103,6 +111,60 @@ def update_personnel(
         "department": item.department,
         "phone_number": item.phone_number,
         "role": item.role,
+    }
+
+
+@router.post("/personnel/{personnel_id}/temporary-password")
+def set_temporary_password(
+    personnel_id: UUID,
+    data: AdminTemporaryPasswordRequest,
+    db: Session = Depends(get_db),
+    admin: Personnel = Depends(require_admin),
+):
+    item = (
+        db.query(Personnel)
+        .filter(Personnel.id == personnel_id)
+        .populate_existing()
+        .with_for_update()
+        .first()
+    )
+    if not item:
+        raise HTTPException(status_code=404, detail="Personnel not found")
+    password = data.temporary_password
+    if not (
+        len(password) >= 12
+        and any(ch.islower() for ch in password)
+        and any(ch.isupper() for ch in password)
+        and any(ch.isdigit() for ch in password)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Temporary password must be at least 12 characters and include uppercase, lowercase, and a number",
+        )
+
+    item.password_hash = hash_password(password)
+    item.password_must_change = True
+    item.password_failed_attempts = 0
+    item.password_locked_until = None
+    item.password_changed_at = None
+    revoked_count = db.query(AuthSession).filter(
+        AuthSession.personnel_id == item.id,
+        AuthSession.revoked_at.is_(None),
+    ).update({AuthSession.revoked_at: utcnow()}, synchronize_session=False)
+    add_audit_event(
+        db,
+        action="admin.temporary_password_set",
+        outcome="success",
+        actor=admin,
+        target=item,
+        object_type="password",
+        metadata={"revoked_sessions": revoked_count},
+    )
+    db.commit()
+    return {
+        "message": "Temporary password set",
+        "password_enabled": True,
+        "password_must_change": True,
     }
 
 

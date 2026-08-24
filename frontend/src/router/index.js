@@ -32,6 +32,12 @@ const routes = [
         meta: { guestOnly: true },
       },
       {
+        path: 'change-password',
+        name: 'ChangePassword',
+        component: () => import('../views/public/ChangePassword.vue'),
+        meta: { requiresAuth: true },
+      },
+      {
         path: 'me',
         name: 'EmployeeProfile',
         component: () => import('../views/employee/MyProfile.vue'),
@@ -91,8 +97,13 @@ router.beforeEach(async (to) => {
   }
 
   const user = auth.state.user
+  if (user?.password_must_change && to.name !== 'ChangePassword') {
+    return { name: 'ChangePassword' }
+  }
   if (to.meta.guestOnly && user) {
-    return user.role === 'admin' ? '/admin/dashboard' : user.role === 'auditor' ? '/audit' : '/me'
+    return user.password_must_change
+      ? { name: 'ChangePassword' }
+      : user.role === 'admin' ? '/admin/dashboard' : user.role === 'auditor' ? '/audit' : '/me'
   }
   if (to.meta.requiresAuth && !user) {
     return { name: 'Login' }

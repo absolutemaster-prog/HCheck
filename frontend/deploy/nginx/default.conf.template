@@ -1,4 +1,5 @@
 limit_req_zone $binary_remote_addr zone=auth_login:10m rate=5r/m;
+limit_req_zone $binary_remote_addr zone=auth_password_change:10m rate=5r/m;
 limit_req_zone $binary_remote_addr zone=auth_callback:10m rate=10r/m;
 limit_req_zone $binary_remote_addr zone=auth_bind:10m rate=10r/m;
 limit_req_zone $binary_remote_addr zone=evidence_upload:10m rate=10r/m;
@@ -29,6 +30,7 @@ server {
     ssl_session_timeout 10m;
 
     client_max_body_size 1m;
+    limit_req_status 429;
 
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     add_header X-Content-Type-Options "nosniff" always;
@@ -41,6 +43,22 @@ server {
         access_log off;
         add_header Content-Type text/plain;
         return 200 'ok';
+    }
+
+    location = /api/v1/auth/password/login {
+        limit_req zone=auth_login burst=3 nodelay;
+        proxy_pass http://backend:8000;
+        include /etc/nginx/proxy_params;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    location = /api/v1/auth/password/change {
+        limit_req zone=auth_password_change burst=3 nodelay;
+        proxy_pass http://backend:8000;
+        include /etc/nginx/proxy_params;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
     }
 
     location = /api/v1/auth/line {

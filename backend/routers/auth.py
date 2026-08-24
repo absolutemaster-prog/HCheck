@@ -12,17 +12,19 @@ from audit import add_audit_event
 from config import settings
 from database import get_db
 from models import AccountBinding, AuthSession, OAuthLoginState, Personnel
-from schemas import AuthResponse, LineBindRequest
+from schemas import AuthResponse, LineBindRequest, PasswordChangeRequest, PasswordLoginRequest
 from security import (
     constant_time_equal,
     create_session,
     delete_session_cookie,
     get_current_session,
     get_current_user,
+    hash_password,
     hash_secret,
     random_token,
     set_session_cookie,
     utcnow,
+    verify_password,
 )
 
 
@@ -31,6 +33,18 @@ router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 LINE_AUTH_URL = "https://access.line.me/oauth2/v2.1/authorize"
 LINE_TOKEN_URL = "https://api.line.me/oauth2/v2.1/token"
 LINE_VERIFY_URL = "https://api.line.me/oauth2/v2.1/verify"
+_DUMMY_PASSWORD_HASH = hash_password(random_token(32))
+_MAX_PASSWORD_ATTEMPTS = 5
+_PASSWORD_LOCK_MINUTES = 15
+
+
+def _password_is_strong(password: str) -> bool:
+    return (
+        len(password) >= 12
+        and any(ch.islower() for ch in password)
+        and any(ch.isupper() for ch in password)
+        and any(ch.isdigit() for ch in password)
+    )
 
 
 def _set_private_cookie(response: Response, name: str, value: str, max_age: int) -> None:
@@ -62,7 +76,147 @@ def _auth_response(user: Personnel, session: AuthSession) -> AuthResponse:
         full_name=user.full_name,
         role=user.role,
         csrf_token=session.csrf_token,
+        password_must_change=bool(user.password_must_change),
     )
+
+
+@router.post("/password/login", response_model=AuthResponse)
+def password_login(
+    data: PasswordLoginRequest,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    employee_id = data.employee_id.strip()
+    # Serialize authentication attempts per account. This prevents concurrent
+    # failures from losing counter increments and concurrent successful logins
+    # from creating more than one active session.
+    user = (
+        db.query(Personnel)
+        .filter(Personnel.employee_id == employee_id)
+        .with_for_update()
+        .first()
+    )
+    now = utcnow()
+
+    if user and user.password_locked_until and user.password_locked_until > now:
+        # Keep locked-account response timing close to a normal password check
+        # and return the same public error to avoid account enumeration.
+        verify_password(data.password, _DUMMY_PASSWORD_HASH)
+        add_audit_event(
+            db,
+            action="auth.login",
+            outcome="failure",
+            target=user,
+            target_employee_id=employee_id,
+            object_type="password",
+            metadata={"reason": "temporarily_locked"},
+        )
+        db.commit()
+        raise HTTPException(status_code=401, detail="Invalid employee ID or password")
+
+    encoded = user.password_hash if user and user.password_hash else _DUMMY_PASSWORD_HASH
+    valid = verify_password(data.password, encoded)
+    if not user or not user.password_hash or not valid:
+        if user and user.password_hash:
+            user.password_failed_attempts = (user.password_failed_attempts or 0) + 1
+            if user.password_failed_attempts >= _MAX_PASSWORD_ATTEMPTS:
+                user.password_locked_until = now + timedelta(minutes=_PASSWORD_LOCK_MINUTES)
+        add_audit_event(
+            db,
+            action="auth.login",
+            outcome="failure",
+            target=user,
+            target_employee_id=employee_id,
+            object_type="password",
+            metadata={"reason": "invalid_credentials"},
+        )
+        db.commit()
+        raise HTTPException(status_code=401, detail="Invalid employee ID or password")
+
+    user.password_failed_attempts = 0
+    user.password_locked_until = None
+    session, raw_session = create_session(db, user)
+    add_audit_event(
+        db,
+        action="auth.login",
+        outcome="success",
+        actor=user,
+        target=user,
+        object_type="password",
+    )
+    db.commit()
+    set_session_cookie(response, raw_session)
+    response.headers["Cache-Control"] = "no-store"
+    return _auth_response(user, session)
+
+
+@router.post("/password/change", response_model=AuthResponse)
+def change_password(
+    data: PasswordChangeRequest,
+    session: AuthSession = Depends(get_current_session),
+    user: Personnel = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    # Serialize password changes with login and administrator resets, and refresh
+    # the identity-map entry after waiting for a concurrent transaction.
+    user = (
+        db.query(Personnel)
+        .filter(Personnel.id == user.id)
+        .populate_existing()
+        .with_for_update()
+        .one()
+    )
+    if not verify_password(data.current_password, user.password_hash):
+        add_audit_event(
+            db,
+            action="auth.password_change",
+            outcome="failure",
+            actor=user,
+            target=user,
+            object_type="password",
+            metadata={"reason": "invalid_current_password"},
+        )
+        db.commit()
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    if not _password_is_strong(data.new_password):
+        raise HTTPException(
+            status_code=400,
+            detail="New password must be at least 12 characters and include uppercase, lowercase, and a number",
+        )
+    if verify_password(data.new_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="New password must be different from the current password")
+
+    user.password_hash = hash_password(data.new_password)
+    user.password_must_change = False
+    user.password_failed_attempts = 0
+    user.password_locked_until = None
+    user.password_changed_at = utcnow()
+    revoked_count = db.query(AuthSession).filter(
+        AuthSession.personnel_id == user.id,
+        AuthSession.id != session.id,
+        AuthSession.revoked_at.is_(None),
+    ).update({AuthSession.revoked_at: utcnow()}, synchronize_session=False)
+    if revoked_count:
+        add_audit_event(
+            db,
+            action="auth.session_revoke",
+            outcome="success",
+            actor=user,
+            target=user,
+            object_type="auth_session",
+            metadata={"reason": "password_change", "revoked_count": revoked_count},
+        )
+    add_audit_event(
+        db,
+        action="auth.password_change",
+        outcome="success",
+        actor=user,
+        target=user,
+        object_type="password",
+    )
+    db.commit()
+    db.refresh(user)
+    return _auth_response(user, session)
 
 
 @router.get("/line")

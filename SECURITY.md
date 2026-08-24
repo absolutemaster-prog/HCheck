@@ -13,7 +13,7 @@
 - ใช้ database user เฉพาะแอปและรหัสผ่านที่สุ่มยาว ห้ามใช้ `postgres/postgres`
 - รัน `database/001_auth_security.sql` ก่อนเริ่ม backend รุ่นนี้
 - เก็บ `EVIDENCE_STORAGE_DIR` บน encrypted persistent volume ที่มี backup และ access control
-- ตั้ง rate limit ที่ reverse proxy สำหรับ `/api/v1/auth/line`, callback และ `/api/v1/auth/bind`
+- ตั้ง rate limit ที่ reverse proxy สำหรับ password login/change, `/api/v1/auth/line`, callback และ `/api/v1/auth/bind`
 - ตั้ง Content Security Policy ที่ frontend: `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`
 - จำกัด log ไม่ให้บันทึก cookie, OAuth code, state, CSRF token, LINE ID หรือ request body ที่มีข้อมูลสุขภาพ
 

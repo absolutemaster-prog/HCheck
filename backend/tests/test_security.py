@@ -8,7 +8,16 @@ import main
 from config import settings
 from models import Personnel
 from routers.upload import _detect_image
-from security import get_current_user, hash_secret, random_token, require_admin, set_session_cookie
+from security import (
+    get_current_user,
+    hash_password,
+    hash_secret,
+    random_token,
+    require_admin,
+    require_password_ready,
+    set_session_cookie,
+    verify_password,
+)
 
 
 class SecurityPrimitiveTests(unittest.TestCase):
@@ -33,6 +42,19 @@ class SecurityPrimitiveTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as context:
             require_admin(Personnel(role="employee"))
         self.assertEqual(context.exception.status_code, 403)
+
+    def test_password_hash_is_salted_and_verifiable(self):
+        first = hash_password("StrongPassword123")
+        second = hash_password("StrongPassword123")
+        self.assertNotEqual(first, second)
+        self.assertTrue(verify_password("StrongPassword123", first))
+        self.assertFalse(verify_password("WrongPassword123", first))
+
+    def test_force_password_change_dependency_blocks_access(self):
+        with self.assertRaises(HTTPException) as context:
+            require_password_ready(Personnel(role="employee", password_must_change=True))
+        self.assertEqual(context.exception.status_code, 403)
+        self.assertEqual(context.exception.detail, "PASSWORD_CHANGE_REQUIRED")
 
     def test_upload_detection_uses_magic_bytes(self):
         self.assertEqual(_detect_image(b"\x89PNG\r\n\x1a\nrest"), (".png", "image/png"))

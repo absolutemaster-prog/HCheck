@@ -2,7 +2,9 @@ import base64
 import os
 import shutil
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -18,7 +20,7 @@ from evidence_storage import EvidenceStorage
 from audit import add_audit_event
 from models import AccountBinding, AuditEvent, AuthSession, OAuthLoginState, Personnel, VaccinationRecord
 from routers import upload
-from security import create_session, hash_secret, random_token, utcnow
+from security import create_session, hash_password, hash_secret, random_token, utcnow
 
 
 class _FakeLineResponse:
@@ -351,6 +353,121 @@ class PostgresSecurityIntegrationTests(unittest.TestCase):
         new_client.cookies.set(settings.session_cookie_name, new_raw)
         self.assertEqual(new_client.get("/api/v1/auth/me").status_code, 200)
         new_client.close()
+
+    def test_concurrent_password_attempts_are_serialized(self):
+        user = self._user("E1006")
+        password = "TemporaryPass123"
+        db = SessionLocal()
+        try:
+            attached = db.query(Personnel).filter(Personnel.id == user.id).one()
+            attached.password_hash = hash_password(password)
+            attached.password_must_change = True
+            db.commit()
+        finally:
+            db.close()
+
+        def concurrent_logins(candidate, count):
+            barrier = threading.Barrier(count)
+
+            def attempt(_):
+                client = TestClient(main.app)
+                try:
+                    barrier.wait(timeout=10)
+                    response = client.post(
+                        "/api/v1/auth/password/login",
+                        json={"employee_id": user.employee_id, "password": candidate},
+                        headers=self._unsafe_headers(),
+                    )
+                    return response.status_code
+                finally:
+                    client.close()
+
+            with ThreadPoolExecutor(max_workers=count) as executor:
+                return list(executor.map(attempt, range(count)))
+
+        self.assertEqual(concurrent_logins("WrongPassword123", 5), [401] * 5)
+        db = SessionLocal()
+        try:
+            attached = db.query(Personnel).filter(Personnel.id == user.id).one()
+            self.assertEqual(attached.password_failed_attempts, 5)
+            self.assertGreater(attached.password_locked_until, utcnow())
+            attached.password_failed_attempts = 0
+            attached.password_locked_until = None
+            db.commit()
+        finally:
+            db.close()
+
+        self.assertEqual(concurrent_logins(password, 2), [200] * 2)
+        db = SessionLocal()
+        try:
+            active_sessions = db.query(AuthSession).filter(
+                AuthSession.personnel_id == user.id,
+                AuthSession.revoked_at.is_(None),
+            ).count()
+            self.assertEqual(active_sessions, 1)
+        finally:
+            db.close()
+
+    def test_password_change_revokes_other_sessions(self):
+        user = self._user("E1007")
+        temporary_password = "TemporaryPass123"
+        client = TestClient(main.app, base_url="https://testserver")
+        db = SessionLocal()
+        try:
+            attached = db.query(Personnel).filter(Personnel.id == user.id).one()
+            attached.password_hash = hash_password(temporary_password)
+            attached.password_must_change = True
+            db.commit()
+        finally:
+            db.close()
+
+        login = client.post(
+            "/api/v1/auth/password/login",
+            json={"employee_id": user.employee_id, "password": temporary_password},
+            headers=self._unsafe_headers(),
+        )
+        self.assertEqual(login.status_code, 200)
+        self.assertTrue(login.json()["password_must_change"])
+        csrf = login.json()["csrf_token"]
+
+        other_raw = random_token(48)
+        db = SessionLocal()
+        try:
+            db.add(
+                AuthSession(
+                    token_hash=hash_secret(other_raw),
+                    csrf_token=random_token(32),
+                    personnel_id=user.id,
+                    created_at=utcnow(),
+                    last_seen_at=utcnow(),
+                    expires_at=utcnow() + timedelta(hours=1),
+                )
+            )
+            db.commit()
+        finally:
+            db.close()
+
+        blocked = client.get("/api/v1/employee/me")
+        self.assertEqual(blocked.status_code, 403)
+        self.assertEqual(blocked.json()["detail"], "PASSWORD_CHANGE_REQUIRED")
+
+        changed = client.post(
+            "/api/v1/auth/password/change",
+            json={
+                "current_password": temporary_password,
+                "new_password": "ReplacementPass456",
+            },
+            headers=self._unsafe_headers(csrf),
+        )
+        self.assertEqual(changed.status_code, 200)
+        self.assertFalse(changed.json()["password_must_change"])
+        self.assertEqual(client.get("/api/v1/employee/me").status_code, 200)
+
+        other = TestClient(main.app)
+        other.cookies.set(settings.session_cookie_name, other_raw)
+        self.assertEqual(other.get("/api/v1/auth/me").status_code, 401)
+        other.close()
+        client.close()
 
     def test_csrf_missing_or_wrong_is_403(self):
         user = self._user("E1005")

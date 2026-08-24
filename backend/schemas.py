@@ -202,12 +202,23 @@ class LineBindRequest(BaseModel):
     id_card_last4: str = Field(..., min_length=4, max_length=4, pattern=r"^[0-9]{4}$")
 
 
+class PasswordLoginRequest(BaseModel):
+    employee_id: str = Field(..., min_length=1, max_length=20)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=12, max_length=128)
+
+
 class AuthResponse(BaseModel):
     id: UUID
     employee_id: str
     full_name: str
     role: str
     csrf_token: str
+    password_must_change: bool = False
 
 
 # --- Self Report ---
@@ -265,8 +276,14 @@ class AdminPersonnelResponse(BaseModel):
     department: Optional[str]
     phone_number: str
     role: str
+    password_enabled: bool = False
+    password_must_change: bool = False
 
     model_config = {"from_attributes": True}
+
+
+class AdminTemporaryPasswordRequest(BaseModel):
+    temporary_password: str = Field(..., min_length=12, max_length=128)
 
 
 class AdminPersonnelPage(BaseModel):
